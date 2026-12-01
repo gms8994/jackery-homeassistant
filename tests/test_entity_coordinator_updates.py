@@ -77,6 +77,7 @@ def install_homeassistant_stubs(stubbed_modules: dict[str, object]) -> None:
     entity_platform_mod = ensure_module("homeassistant.helpers.entity_platform")
     event_mod = ensure_module("homeassistant.helpers.event")
     restore_state_mod = ensure_module("homeassistant.helpers.restore_state")
+    entity_registry_mod = ensure_module("homeassistant.helpers.entity_registry")
     util = ensure_module("homeassistant.util", package=True)
     dt_mod = ensure_module("homeassistant.util.dt")
     update_coordinator_mod = ensure_module("homeassistant.helpers.update_coordinator")
@@ -215,11 +216,19 @@ def install_homeassistant_stubs(stubbed_modules: dict[str, object]) -> None:
         def async_write_ha_state(self) -> None:
             self.write_count += 1
 
+        async def async_added_to_hass(self) -> None:
+            """Stub entity startup hook."""
+
     class DataUpdateCoordinator:
         """Stub data coordinator base type."""
 
     class RestoreEntity:
-        """Stub restore-state mixin."""
+        """Stub restore-state mixin; tests set last_state on the entity."""
+
+        last_state = None
+
+        async def async_get_last_state(self):
+            return self.last_state
 
     class UnitOfTime:
         """Stub unit enum."""
@@ -255,6 +264,11 @@ def install_homeassistant_stubs(stubbed_modules: dict[str, object]) -> None:
     entity_platform_mod.AddEntitiesCallback = object
     event_mod.async_call_later = lambda hass, delay, action: lambda: None
     restore_state_mod.RestoreEntity = RestoreEntity
+    # Tests put a list of registry entries on hass.entity_registry
+    entity_registry_mod.async_get = lambda hass: getattr(hass, "entity_registry", [])
+    entity_registry_mod.async_entries_for_config_entry = lambda registry, entry_id: [
+        entry for entry in registry if entry.config_entry_id == entry_id
+    ]
     const_mod.EVENT_CORE_CONFIG_UPDATE = "core_config_updated"
     if not hasattr(dt_mod, "now"):
         dt_mod.now = lambda: None
@@ -275,6 +289,7 @@ def install_homeassistant_stubs(stubbed_modules: dict[str, object]) -> None:
     helpers.entity_platform = entity_platform_mod
     helpers.event = event_mod
     helpers.restore_state = restore_state_mod
+    helpers.entity_registry = entity_registry_mod
     homeassistant.util = util
     helpers.update_coordinator = update_coordinator_mod
 
@@ -819,6 +834,134 @@ class CoordinatorUpdateTests(unittest.IsolatedAsyncioTestCase):
         # The parent's own sensors do not get a pack serial
         self.assertNotIn("serial_number", by_key["rb"].extra_state_attributes or {})
         self.assertNotIn("last_reported", by_key["rb"].extra_state_attributes or {})
+
+    async def _setup_sensors_with_registry(self, registry_entries, data=None):
+        """Set up the sensor platform with entity registry entries for entry-1."""
+        added: list[object] = []
+        coordinator = TrackingCoordinator(data if data is not None else {"rb": 31})
+        hass = types.SimpleNamespace(
+            data={
+                "jackery": {
+                    "entry-1": {
+                        "coordinators": {"device-1": coordinator},
+                        "devices": [dict(self.device_info)],
+                    }
+                }
+            },
+            entity_registry=[
+                types.SimpleNamespace(
+                    config_entry_id="entry-1", domain="sensor", unique_id=unique_id
+                )
+                for unique_id in registry_entries
+            ],
+        )
+        entry = types.SimpleNamespace(entry_id="entry-1")
+        await sensor.async_setup_entry(hass, entry, added.extend)
+        return coordinator, {entity.entity_description.key: entity for entity in added}
+
+    async def test_expansion_sensors_in_the_registry_are_created_at_startup(self) -> None:
+        """Expansion sensors known from before a restart exist before any push."""
+        _, by_key = await self._setup_sensors_with_registry([
+            "device-1_sub_1_rb",
+            "device-1_sub_1_it",
+            "device-1_rb",           # not an expansion sensor: made from data as usual
+            "device-2_sub_1_rb",     # another device
+            "device-1_sub_9_rb",     # no description for slot 9
+        ])
+
+        self.assertIn("sub_1_rb", by_key)
+        self.assertIn("sub_1_it", by_key)
+        self.assertNotIn("sub_9_rb", by_key)
+        self.assertEqual(
+            sorted(k for k in by_key if k.startswith("sub_")), ["sub_1_it", "sub_1_rb"]
+        )
+
+    async def test_expansion_sensor_shows_its_restored_state_until_data_arrives(self) -> None:
+        """The last state and attributes are shown until the expansion reports again."""
+        coordinator, by_key = await self._setup_sensors_with_registry(
+            ["device-1_sub_1_rb", "device-1_sub_1_it"]
+        )
+        battery = by_key["sub_1_rb"]
+        time_to_full = by_key["sub_1_it"]
+        battery.last_state = types.SimpleNamespace(
+            state="59",
+            attributes={
+                "serial_number": "pack-a",
+                "last_reported": "2026-12-01T21:16:04+00:00",
+                "description": "ignored",
+            },
+        )
+        time_to_full.last_state = types.SimpleNamespace(state="46.9", attributes={})
+        await battery.async_added_to_hass()
+        await time_to_full.async_added_to_hass()
+
+        self.assertEqual(battery.native_value, 59)
+        # The restored state is already scaled, so it is not divided by 10 again
+        self.assertAlmostEqual(time_to_full.native_value, 46.9)
+        self.assertEqual(battery.extra_state_attributes["serial_number"], "pack-a")
+        self.assertEqual(
+            battery.extra_state_attributes["last_reported"], "2026-12-01T21:16:04+00:00"
+        )
+
+        reported = datetime(2026, 12, 2, 14, 0, tzinfo=dt_timezone.utc)
+        coordinator.data = {
+            "rb": 31,
+            "sub_1_sn": "pack-a",
+            "sub_1_rb": 60,
+            "sub_1_it": 400,
+            "sub_1_last_reported": reported,
+        }
+
+        self.assertEqual(battery.native_value, 60)
+        self.assertAlmostEqual(time_to_full.native_value, 40.0)
+        self.assertEqual(battery.extra_state_attributes["last_reported"], reported)
+
+    async def test_expansion_sensor_without_a_usable_restored_state_is_unknown(self) -> None:
+        """Unknown, unavailable or missing last states restore nothing."""
+        _, by_key = await self._setup_sensors_with_registry(
+            ["device-1_sub_1_rb", "device-1_sub_1_ip"]
+        )
+        by_key["sub_1_rb"].last_state = types.SimpleNamespace(
+            state="unavailable", attributes={"serial_number": "pack-a"}
+        )
+        await by_key["sub_1_rb"].async_added_to_hass()
+        await by_key["sub_1_ip"].async_added_to_hass()
+
+        self.assertIsNone(by_key["sub_1_rb"].native_value)
+        self.assertIsNone(by_key["sub_1_ip"].native_value)
+        self.assertNotIn(
+            "serial_number", by_key["sub_1_rb"].extra_state_attributes or {}
+        )
+
+    async def test_restored_expansion_sensor_is_not_added_again_when_data_arrives(self) -> None:
+        """The data listener must not add a second entity for a restored sensor."""
+        added: list[object] = []
+        coordinator = TrackingCoordinator({"rb": 31})
+        hass = types.SimpleNamespace(
+            data={
+                "jackery": {
+                    "entry-1": {
+                        "coordinators": {"device-1": coordinator},
+                        "devices": [dict(self.device_info)],
+                    }
+                }
+            },
+            entity_registry=[
+                types.SimpleNamespace(
+                    config_entry_id="entry-1", domain="sensor", unique_id="device-1_sub_1_rb"
+                )
+            ],
+        )
+        await sensor.async_setup_entry(
+            hass, types.SimpleNamespace(entry_id="entry-1"), added.extend
+        )
+
+        coordinator.data = {"rb": 31, "sub_1_sn": "pack-a", "sub_1_rb": 60, "sub_1_ip": 5}
+        coordinator.async_update_listeners()
+
+        keys = [entity.entity_description.key for entity in added]
+        self.assertEqual(keys.count("sub_1_rb"), 1)
+        self.assertEqual(keys.count("sub_1_ip"), 1)
 
     async def test_charging_plan_switch_updates_coordinator_snapshot(self) -> None:
         """Charging-plan switch writes should use the raw DP helper."""

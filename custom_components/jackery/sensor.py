@@ -9,7 +9,9 @@ from homeassistant.components.sensor import (
 )
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.helpers.restore_state import RestoreEntity
 from homeassistant.helpers.update_coordinator import (
     CoordinatorEntity,
     DataUpdateCoordinator,
@@ -19,6 +21,25 @@ from .const import DOMAIN, SENSOR_DESCRIPTIONS, JackerySensorEntityDescription, 
 from .protocol import CloudOnlineAvailabilityMixin, is_supported_property
 from .plan import JackeryPlanSensor, JackeryActivePlanSensor, has_plans
 from .circuit import JackeryCircuitPowerSensor, has_circuits, _get_circuits, get_logical_circuits
+
+# Expansion (sub-device) sensors. Their data only arrives over MQTT when it
+# changes, so they restore their last state after a restart.
+SUB_DEVICE_DESCRIPTIONS: dict[str, JackerySensorEntityDescription] = {
+    description.key: description
+    for description in SENSOR_DESCRIPTIONS
+    if description.key.startswith("sub_")
+}
+
+
+def _make_sensor(
+    coordinator: DataUpdateCoordinator,
+    description: JackerySensorEntityDescription,
+    device_info: dict,
+) -> "JackerySensor":
+    """Create the sensor class that suits the description."""
+    if description.key in SUB_DEVICE_DESCRIPTIONS:
+        return JackerySubDeviceSensor(coordinator, description, device_info)
+    return JackerySensor(coordinator, description, device_info)
 
 
 async def async_setup_entry(
@@ -42,7 +63,7 @@ async def async_setup_entry(
             for description in SENSOR_DESCRIPTIONS:
                 if is_supported_property(coordinator.data, description.key):
                     registered_keys.add(description.key)
-                    entities.append(JackerySensor(coordinator, description, device))
+                    entities.append(_make_sensor(coordinator, description, device))
 
             # Add plan overview sensor if coordinator has plan data
             if has_plans(coordinator):
@@ -71,6 +92,31 @@ async def async_setup_entry(
                         )
                     )
 
+    # Expansion sensors that existed before a restart are created now, so they
+    # can show their restored state until the expansion reports again.
+    registry_entries = er.async_entries_for_config_entry(
+        er.async_get(hass), config_entry.entry_id
+    )
+    for device in devices:
+        device_id = device["devId"]
+        coordinator = coordinators.get(device_id)
+        if coordinator is None:
+            continue
+        registered_keys = registered_keys_by_device.setdefault(device_id, set())
+        prefix = f"{device_id}_"
+        for registry_entry in registry_entries:
+            if getattr(registry_entry, "domain", None) != "sensor":
+                continue
+            unique_id = str(registry_entry.unique_id)
+            if not unique_id.startswith(prefix):
+                continue
+            key = unique_id[len(prefix):]
+            description = SUB_DEVICE_DESCRIPTIONS.get(key)
+            if description is None or key in registered_keys:
+                continue
+            registered_keys.add(key)
+            entities.append(JackerySubDeviceSensor(coordinator, description, device))
+
     async_add_entities(entities)
 
     def _build_sensor_listener(
@@ -88,7 +134,7 @@ async def async_setup_entry(
 
                 registered_keys.add(description.key)
                 new_entities.append(
-                    JackerySensor(device_coordinator, description, device_info)
+                    _make_sensor(device_coordinator, description, device_info)
                 )
 
             if new_entities:
@@ -180,4 +226,58 @@ class JackerySensor(CloudOnlineAvailabilityMixin, CoordinatorEntity, SensorEntit
             reported = self.coordinator.data.get(f"sub_{m.group(1)}_last_reported")
             if reported is not None:
                 attrs["last_reported"] = reported
+        return attrs or None
+
+
+class JackerySubDeviceSensor(JackerySensor, RestoreEntity):
+    """An expansion battery sensor that restores its last state.
+
+    The device sends expansion data only when it changes, so after a restart
+    the last state is shown until the expansion reports again.
+    """
+
+    _RESTORED_ATTRIBUTES = ("serial_number", "last_reported")
+
+    def __init__(
+        self,
+        coordinator: DataUpdateCoordinator,
+        description: JackerySensorEntityDescription,
+        device_info: dict,
+    ) -> None:
+        super().__init__(coordinator, description, device_info)
+        self._restored_value: int | float | None = None
+        self._restored_attributes: dict[str, object] = {}
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        last_state = await self.async_get_last_state()
+        if last_state is None:
+            return
+        try:
+            value = float(last_state.state)
+        except (TypeError, ValueError):
+            # unknown or unavailable: there is nothing to restore
+            return
+        self._restored_value = int(value) if value.is_integer() else value
+        self._restored_attributes = {
+            name: last_state.attributes[name]
+            for name in self._RESTORED_ATTRIBUTES
+            if name in last_state.attributes
+        }
+
+    def _has_live_value(self) -> bool:
+        return (self.coordinator.data or {}).get(self.entity_description.key) is not None
+
+    @property
+    def native_value(self) -> str | int | float | datetime | None:
+        """Return the live value, or the restored value until data arrives."""
+        if self._has_live_value():
+            return super().native_value
+        return self._restored_value
+
+    @property
+    def extra_state_attributes(self) -> dict | None:
+        attrs = dict(super().extra_state_attributes or {})
+        if not self._has_live_value():
+            attrs.update(self._restored_attributes)
         return attrs or None

@@ -47,7 +47,7 @@ Portables with expansion batteries connected directly (for example a HomePower 3
 | Expansion N Remaining Output Time | Time expansion N can supply power at the current output | hours |
 | Expansion N Error Code | Error code of expansion N (diagnostic) | |
 
-The HTTP API does not report expansions. The device sends expansion data only when it changes (for example in a short burst when the expansion starts or stops charging), so there can be long gaps between reports. The sensors appear after the first report, which can be some time after Home Assistant starts, and keep their last values between reports. An unchanged value is not stale; use `last_reported` to see when the expansion last reported. The portable's own Remaining Battery sensor is the combined level of the portable and its expansions.
+The HTTP API does not report expansions. The device sends expansion data only when it changes (for example in a short burst when the expansion starts or stops charging), so there can be long gaps between reports. The sensors appear after the first report and keep their last values between reports. After a restart, expansion sensors that existed before are created at once and show their last state (value, `serial_number` and `last_reported`) until the expansion reports again. An unchanged value is not stale; use `last_reported` to see when the expansion last reported. The portable's own Remaining Battery sensor is the combined level of the portable and its expansions.
 
 ## Transfer Switch Sensors
 

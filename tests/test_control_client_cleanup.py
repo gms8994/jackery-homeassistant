@@ -591,6 +591,32 @@ class MqttSessionTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertFalse(future.done())
 
+    async def test_dispatch_logs_each_message_type_and_body_keys(self) -> None:
+        """Every message is logged at debug level without its values."""
+        session = self._make_session()
+        handled = []
+        session.register_push_handler("sn-1", handled.append)
+        message = {
+            "messageType": "SubDevicePropertyChange",
+            "actionId": 0,
+            "deviceSn": "sn-1",
+            "body": {"subDevices": [{"deviceSn": "pack-a", "rb": 59}]},
+        }
+
+        with self.assertLogs(api._LOGGER.name, level="DEBUG") as logs:
+            session._dispatch(
+                types.SimpleNamespace(payload=json.dumps(message).encode())
+            )
+
+        self.assertEqual(handled, [message])
+        self.assertEqual(
+            logs.output,
+            [
+                f"DEBUG:{api._LOGGER.name}:MQTT message: messageType=SubDevicePropertyChange "
+                "actionId=0 deviceSn=sn-1 body keys=['subDevices']"
+            ],
+        )
+
     async def test_fail_pending_sets_exception_on_outstanding_future(self) -> None:
         """_fail_pending must fail any in-flight future and clear state."""
         session = self._make_session()

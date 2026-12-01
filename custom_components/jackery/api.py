@@ -144,6 +144,18 @@ class JackeryMqttSession:
             data = json.loads(message.payload)
         except (json.JSONDecodeError, TypeError):
             return
+        if not isinstance(data, dict):
+            return
+
+        # Keys only: values can include serial numbers of other devices.
+        body = data.get("body")
+        _LOGGER.debug(
+            "MQTT message: messageType=%s actionId=%s deviceSn=%s body keys=%s",
+            data.get("messageType"),
+            data.get("actionId"),
+            data.get("deviceSn"),
+            sorted(body) if isinstance(body, dict) else type(body).__name__,
+        )
 
         if (
             self._pending_future is not None

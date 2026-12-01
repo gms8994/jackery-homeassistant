@@ -60,3 +60,5 @@ When a portable is connected to the Smart Transfer Switch:
 ## Battery Pack Add-ons
 
 Devices that support add-on battery packs report them via the `ac1` or `ac2` sub-objects when connected to a Transfer Switch. See [Transfer Switch - AC1 and AC2 Battery Slots](Transfer-Switch#ac1-and-ac2-battery-slots) for details on those sensors.
+
+Expansion batteries connected directly to a portable are reported over MQTT as sub-devices. See [Sensors - Expansion Battery Sensors](Sensors#expansion-battery-sensors).

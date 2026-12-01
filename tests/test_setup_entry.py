@@ -130,7 +130,11 @@ def install_homeassistant_stubs(stubbed_modules: dict[str, object]) -> None:
             self.update_method = update_method
             self.update_interval = update_interval
             self.data = None
+            self.listener_updates = 0
             type(self).instances.append(self)
+
+        def async_update_listeners(self) -> None:
+            self.listener_updates += 1
 
         async def async_config_entry_first_refresh(self) -> None:
             self.data = await self.update_method()
@@ -172,6 +176,8 @@ def install_package_stubs(stubbed_modules: dict[str, object]) -> None:
     const_mod = types.ModuleType(f"{TEST_PACKAGE}.const")
     const_mod.DOMAIN = "jackery"
     const_mod.POLLING_INTERVAL_SEC = 60
+    const_mod.MAX_SUB_DEVICES = 5
+    const_mod.SUB_DEVICE_KEYS = ("rb", "ip", "op", "it", "ot", "ec")
     const_mod.SENSOR_DESCRIPTIONS = ()
     const_mod.BINARY_SENSOR_DESCRIPTIONS = ()
 
@@ -215,6 +221,7 @@ def install_package_stubs(stubbed_modules: dict[str, object]) -> None:
         create_plan_calls: list = []
         update_plan_calls: list = []
         delete_plan_calls: list = []
+        push_handlers: dict = {}
 
         def __init__(self, account: str, password: str) -> None:
             self.account = account
@@ -238,7 +245,8 @@ def install_package_stubs(stubbed_modules: dict[str, object]) -> None:
             """No-op stub for persistent MQTT session startup."""
 
         def register_push_handler(self, device_sn: str, handler: callable) -> None:
-            """No-op stub - push handlers not exercised in setup tests."""
+            """Record the handler so tests can deliver MQTT pushes to it."""
+            type(self).push_handlers[device_sn] = handler
 
         async def async_query_transfer_switch_plans(self, device_sn: str) -> list:
             type(self).plans_query_calls.append(device_sn)
@@ -284,6 +292,7 @@ def install_package_stubs(stubbed_modules: dict[str, object]) -> None:
             cls.create_plan_calls = []
             cls.update_plan_calls = []
             cls.delete_plan_calls = []
+            cls.push_handlers = {}
 
     api_mod.JackeryAPI = JackeryAPI
     api_mod.JackeryAuthenticationError = JackeryAuthenticationError
@@ -596,6 +605,139 @@ class TransferSwitchCoordinatorTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertIn("nm", coordinator.data["_circuits"][0])
         self.assertEqual(coordinator.data["_circuits"][0]["pc"], 100)
+
+
+class SubDevicePushTests(unittest.IsolatedAsyncioTestCase):
+    """Validate expansion battery data from SubDevicePropertyChange pushes."""
+
+    _DEVICE = {
+        "devId": "hp-1",
+        "devName": "HomePower 3600 Plus",
+        "devSn": "hp-sn",
+        "modelCode": 20,
+    }
+
+    def setUp(self) -> None:
+        api.JackeryAPI.reset()
+        integration.DataUpdateCoordinator.instances = []
+        integration.dt_util.now = lambda: "2026-04-18T19:00:00+01:00"
+
+    async def _setup(self):
+        hass = types.SimpleNamespace(
+            data={},
+            async_add_executor_job=AsyncMock(side_effect=lambda func, *args: func(*args)),
+            config_entries=types.SimpleNamespace(
+                async_forward_entry_setups=AsyncMock(),
+                async_unload_platforms=AsyncMock(return_value=True),
+            ),
+            services=types.SimpleNamespace(
+                has_service=lambda *a: False,
+                async_register=lambda *a, **kw: None,
+            ),
+        )
+        entry = types.SimpleNamespace(
+            entry_id="entry-1",
+            data={"username": "user@example.com", "password": "hunter2"},
+        )
+        api.JackeryAPI.device_list_result = {"data": [self._DEVICE]}
+        api.JackeryAPI.device_detail_results = {
+            "hp-1": {"data": {"properties": {"rb": 31, "ip": 67}}}
+        }
+        await integration.async_setup_entry(hass, entry)
+        coordinator = hass.data["jackery"]["entry-1"]["coordinators"]["hp-1"]
+        handler = api.JackeryAPI.push_handlers["hp-sn"]
+        return coordinator, handler
+
+    @staticmethod
+    def _sub_push(*sub_devices: dict) -> dict:
+        return {
+            "actionId": 0,
+            "messageType": "SubDevicePropertyChange",
+            "deviceSn": "hp-sn",
+            "body": {"subDevices": list(sub_devices)},
+        }
+
+    async def test_sub_device_push_adds_expansion_properties(self) -> None:
+        """A SubDevicePropertyChange push should expose each expansion's fields."""
+        coordinator, handler = await self._setup()
+
+        handler(self._sub_push(
+            {"deviceSn": "pack-a", "rb": 59, "ip": 35, "it": 469, "op": 0, "ot": 999, "ec": 0}
+        ))
+
+        self.assertEqual(coordinator.data["sub_1_sn"], "pack-a")
+        self.assertEqual(coordinator.data["sub_1_rb"], 59)
+        self.assertEqual(coordinator.data["sub_1_ip"], 35)
+        self.assertEqual(coordinator.data["sub_1_it"], 469)
+        self.assertEqual(coordinator.data["sub_1_op"], 0)
+        self.assertEqual(coordinator.data["sub_1_ot"], 999)
+        self.assertEqual(coordinator.data["sub_1_ec"], 0)
+        # The parent's own values are unchanged
+        self.assertEqual(coordinator.data["rb"], 31)
+        self.assertEqual(coordinator.listener_updates, 1)
+
+    async def test_expansion_properties_survive_the_next_http_poll(self) -> None:
+        """The HTTP poll has no sub-device data, so it must keep the pushed values."""
+        coordinator, handler = await self._setup()
+        handler(self._sub_push({"deviceSn": "pack-a", "rb": 59}))
+
+        coordinator.data = await coordinator.update_method()
+
+        self.assertEqual(coordinator.data["sub_1_rb"], 59)
+        self.assertEqual(coordinator.data["sub_1_sn"], "pack-a")
+
+    async def test_each_expansion_keeps_its_slot(self) -> None:
+        """A push for one pack must not move another pack's values to its slot."""
+        coordinator, handler = await self._setup()
+        handler(self._sub_push(
+            {"deviceSn": "pack-a", "rb": 59},
+            {"deviceSn": "pack-b", "rb": 70},
+        ))
+
+        handler(self._sub_push({"deviceSn": "pack-b", "rb": 71}))
+
+        self.assertEqual(coordinator.data["sub_1_sn"], "pack-a")
+        self.assertEqual(coordinator.data["sub_1_rb"], 59)
+        self.assertEqual(coordinator.data["sub_2_sn"], "pack-b")
+        self.assertEqual(coordinator.data["sub_2_rb"], 71)
+
+    async def test_unchanged_sub_device_push_does_not_notify_listeners(self) -> None:
+        """Repeating the same values should not write new states."""
+        coordinator, handler = await self._setup()
+        push = self._sub_push({"deviceSn": "pack-a", "rb": 59, "ip": 35})
+
+        handler(push)
+        handler(push)
+
+        self.assertEqual(coordinator.listener_updates, 1)
+
+    async def test_sub_device_without_serial_or_beyond_five_is_ignored(self) -> None:
+        """Entries without a serial number, or more than five packs, are not exposed."""
+        coordinator, handler = await self._setup()
+
+        handler(self._sub_push(
+            {"rb": 10},
+            *({"deviceSn": f"pack-{i}", "rb": i} for i in range(1, 7)),
+        ))
+
+        self.assertEqual(coordinator.data["sub_1_sn"], "pack-1")
+        self.assertEqual(coordinator.data["sub_5_sn"], "pack-5")
+        self.assertNotIn("sub_6_sn", coordinator.data)
+        self.assertNotIn("sub_6_rb", coordinator.data)
+
+    async def test_device_property_push_still_merges_parent_fields(self) -> None:
+        """Regular DevicePropertyChange pushes keep working."""
+        coordinator, handler = await self._setup()
+
+        handler({
+            "actionId": 0,
+            "messageType": "DevicePropertyChange",
+            "deviceSn": "hp-sn",
+            "body": {"ip": 68, "messageId": 0},
+        })
+
+        self.assertEqual(coordinator.data["ip"], 68)
+        self.assertNotIn("sub_1_rb", coordinator.data)
 
 
 class CloudStatusTests(unittest.IsolatedAsyncioTestCase):

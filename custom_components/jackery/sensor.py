@@ -171,4 +171,10 @@ class JackerySensor(CloudOnlineAvailabilityMixin, CoordinatorEntity, SensorEntit
             sn = self.coordinator.data.get(f"{slot}_pack_{pack_num}_sn")
             if sn:
                 attrs["serial_number"] = sn
+        # For expansion battery sensors, expose the expansion serial number
+        m = re.match(r"^sub_(\d+)_", key)
+        if m:
+            sn = self.coordinator.data.get(f"sub_{m.group(1)}_sn")
+            if sn:
+                attrs["serial_number"] = sn
         return attrs or None

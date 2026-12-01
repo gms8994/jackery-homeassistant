@@ -773,6 +773,41 @@ class CoordinatorUpdateTests(unittest.IsolatedAsyncioTestCase):
             [("device-1", "bs"), ("device-2", "acohz"), ("device-2", "bs")],
         )
 
+    async def test_expansion_sensors_are_added_after_a_sub_device_push(self) -> None:
+        """Expansion sensors appear when pushed data arrives, with the pack serial."""
+        added: list[object] = []
+        coordinator = TrackingCoordinator({"rb": 31})
+        hass = types.SimpleNamespace(
+            data={
+                "jackery": {
+                    "entry-1": {
+                        "coordinators": {"device-1": coordinator},
+                        "devices": [dict(self.device_info)],
+                    }
+                }
+            }
+        )
+        entry = types.SimpleNamespace(entry_id="entry-1")
+
+        await sensor.async_setup_entry(hass, entry, added.extend)
+        coordinator.data = {"rb": 31, "sub_1_sn": "pack-a", "sub_1_rb": 59, "sub_1_it": 469}
+        coordinator.async_update_listeners()
+
+        by_key = {entity.entity_description.key: entity for entity in added}
+        self.assertIn("sub_1_rb", by_key)
+        self.assertIn("sub_1_it", by_key)
+        self.assertNotIn("sub_1_ip", by_key)
+        self.assertEqual(by_key["sub_1_rb"].native_value, 59)
+        self.assertAlmostEqual(by_key["sub_1_it"].native_value, 46.9)
+        self.assertEqual(
+            by_key["sub_1_rb"].extra_state_attributes["serial_number"], "pack-a"
+        )
+        self.assertEqual(
+            by_key["sub_1_it"].extra_state_attributes["serial_number"], "pack-a"
+        )
+        # The parent's own sensors do not get a pack serial
+        self.assertNotIn("serial_number", by_key["rb"].extra_state_attributes or {})
+
     async def test_charging_plan_switch_updates_coordinator_snapshot(self) -> None:
         """Charging-plan switch writes should use the raw DP helper."""
         original_data = {"107": 0, "108": "22:00-06:00,1111111", "unchanged": 7}

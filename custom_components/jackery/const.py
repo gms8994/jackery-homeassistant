@@ -30,6 +30,11 @@ DOMAIN = "jackery"
 # Polling interval
 POLLING_INTERVAL_SEC = 60
 
+# Expansion batteries (sub-devices) exposed per portable, from
+# SubDevicePropertyChange pushes. Each gets a slot in the order first seen.
+MAX_SUB_DEVICES = 5
+SUB_DEVICE_KEYS = ("rb", "ip", "op", "it", "ot", "ec")
+
 # Charging plan DP identifiers for Jackery Plus devices.
 CHARGING_PLAN_SWITCH = "107"
 CHARGING_PLAN_DATA = "108"
@@ -725,6 +730,61 @@ SENSOR_DESCRIPTIONS: tuple[JackerySensorEntityDescription, ...] = (
         )
         for slot in ("ac1", "ac2")
         for i in range(1, 6)
+    ],
+    # Expansion battery sensors from SubDevicePropertyChange pushes
+    *[
+        description
+        for i in range(1, MAX_SUB_DEVICES + 1)
+        for description in (
+            JackerySensorEntityDescription(
+                key=f"sub_{i}_rb",
+                name=f"Expansion {i} Battery",
+                native_unit_of_measurement=PERCENTAGE,
+                device_class=SensorDeviceClass.BATTERY,
+                state_class=SensorStateClass.MEASUREMENT,
+                entity_category=None,
+            ),
+            JackerySensorEntityDescription(
+                key=f"sub_{i}_ip",
+                name=f"Expansion {i} Input Power",
+                native_unit_of_measurement=UnitOfPower.WATT,
+                device_class=SensorDeviceClass.POWER,
+                state_class=SensorStateClass.MEASUREMENT,
+                entity_category=None,
+            ),
+            JackerySensorEntityDescription(
+                key=f"sub_{i}_op",
+                name=f"Expansion {i} Output Power",
+                native_unit_of_measurement=UnitOfPower.WATT,
+                device_class=SensorDeviceClass.POWER,
+                state_class=SensorStateClass.MEASUREMENT,
+                entity_category=None,
+            ),
+            JackerySensorEntityDescription(
+                key=f"sub_{i}_it",
+                name=f"Expansion {i} Time to Full",
+                native_unit_of_measurement=UnitOfTime.HOURS,
+                device_class=SensorDeviceClass.DURATION,
+                state_class=SensorStateClass.MEASUREMENT,
+                entity_category=None,
+                value=lambda value: value / 10.0,
+            ),
+            JackerySensorEntityDescription(
+                key=f"sub_{i}_ot",
+                name=f"Expansion {i} Remaining Output Time",
+                native_unit_of_measurement=UnitOfTime.HOURS,
+                device_class=SensorDeviceClass.DURATION,
+                state_class=SensorStateClass.MEASUREMENT,
+                entity_category=None,
+                value=lambda value: value / 10.0,
+            ),
+            JackerySensorEntityDescription(
+                key=f"sub_{i}_ec",
+                name=f"Expansion {i} Error Code",
+                icon="mdi:alert-circle-outline",
+                entity_category=EntityCategory.DIAGNOSTIC,
+            ),
+        )
     ],
     # Portable per-port power sensors
     JackerySensorEntityDescription(

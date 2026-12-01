@@ -205,6 +205,28 @@ class EntityDescriptionTests(unittest.TestCase):
         self.assertEqual(sensors["ec"].name, "Error Code")
         self.assertEqual(sensors["ec"].entity_category, "diagnostic")
 
+    def test_sensor_descriptions_include_expansion_battery_fields(self) -> None:
+        """Each of five expansion slots has sensors with the parent's units and scale."""
+        sensors = {
+            description.key: description for description in const.SENSOR_DESCRIPTIONS
+        }
+
+        for n in range(1, 6):
+            self.assertEqual(sensors[f"sub_{n}_rb"].name, f"Expansion {n} Battery")
+            self.assertEqual(sensors[f"sub_{n}_rb"].native_unit_of_measurement, "%")
+            self.assertEqual(sensors[f"sub_{n}_rb"].device_class, "battery")
+            self.assertEqual(sensors[f"sub_{n}_ip"].name, f"Expansion {n} Input Power")
+            self.assertEqual(sensors[f"sub_{n}_ip"].native_unit_of_measurement, "W")
+            self.assertEqual(sensors[f"sub_{n}_op"].name, f"Expansion {n} Output Power")
+            self.assertEqual(sensors[f"sub_{n}_op"].device_class, "power")
+            self.assertEqual(sensors[f"sub_{n}_it"].name, f"Expansion {n} Time to Full")
+            self.assertAlmostEqual(sensors[f"sub_{n}_it"].value(469), 46.9)
+            self.assertEqual(sensors[f"sub_{n}_ot"].name, f"Expansion {n} Remaining Output Time")
+            self.assertAlmostEqual(sensors[f"sub_{n}_ot"].value(999), 99.9)
+            self.assertEqual(sensors[f"sub_{n}_ec"].name, f"Expansion {n} Error Code")
+            self.assertEqual(sensors[f"sub_{n}_ec"].entity_category, "diagnostic")
+        self.assertNotIn("sub_6_rb", sensors)
+
     def test_binary_sensor_descriptions_include_new_alarm_fields(self) -> None:
         """Alarm properties should be exposed as diagnostic problem sensors."""
         binary_sensors = {

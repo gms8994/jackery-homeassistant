@@ -34,6 +34,21 @@ See [Device Availability](Device-Availability) for a full breakdown of which sen
 
 **Note on solar and Battery Status:** AC1/AC2 Battery Status (and the portable's own Parallel Connection) only reflect grid-facing charge/discharge through the Transfer Switch. Neither accounts for a connected device's own solar input - confirmed by testing, status still reports "Discharging" even when solar input exceeds the house load. See AC1/AC2 Solar Input Power below for the actual solar contribution.
 
+## Expansion Battery Sensors
+
+Portables with expansion batteries connected directly (for example a HomePower 3600 Plus with an expansion pack) report each expansion over MQTT as a `SubDevicePropertyChange` message. The integration creates these sensors for each expansion, numbered 1 to 5 in the order the expansions are first seen. Each sensor has the expansion's serial number as the `serial_number` attribute.
+
+| Sensor | Description | Unit |
+|--------|-------------|------|
+| Expansion N Battery | Charge level of expansion N | % |
+| Expansion N Input Power | Power going into expansion N | W |
+| Expansion N Output Power | Power coming out of expansion N | W |
+| Expansion N Time to Full | Time until expansion N is full | hours |
+| Expansion N Remaining Output Time | Time expansion N can supply power at the current output | hours |
+| Expansion N Error Code | Error code of expansion N (diagnostic) | |
+
+The HTTP API does not report expansions, so these sensors appear after the first MQTT push (sent when the MQTT session connects) and keep their last values between pushes. The portable's own Remaining Battery sensor is the combined level of the portable and its expansions.
+
 ## Transfer Switch Sensors
 
 These sensors are only created for the Smart Transfer Switch.

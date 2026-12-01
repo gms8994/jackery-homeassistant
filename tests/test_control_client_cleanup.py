@@ -209,6 +209,8 @@ def install_package_stubs(stubbed_modules: dict[str, object]) -> None:
     const_mod = types.ModuleType(f"{TEST_PACKAGE}.const")
     const_mod.DOMAIN = "jackery"
     const_mod.POLLING_INTERVAL_SEC = 60
+    const_mod.MAX_SUB_DEVICES = 5
+    const_mod.SUB_DEVICE_KEYS = ("rb", "ip", "op", "it", "ot", "ec")
     const_mod.SENSOR_DESCRIPTIONS = ()
     const_mod.BINARY_SENSOR_DESCRIPTIONS = ()
     _install_stub_module(stubbed_modules, f"{TEST_PACKAGE}.const", const_mod)

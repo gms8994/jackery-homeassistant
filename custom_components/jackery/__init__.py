@@ -19,7 +19,14 @@ from homeassistant.helpers.update_coordinator import (
 from homeassistant.util import dt as dt_util
 
 from .api import JackeryAPI, JackeryAuthenticationError
-from .const import BINARY_SENSOR_DESCRIPTIONS, DOMAIN, POLLING_INTERVAL_SEC, SENSOR_DESCRIPTIONS
+from .const import (
+    BINARY_SENSOR_DESCRIPTIONS,
+    DOMAIN,
+    MAX_SUB_DEVICES,
+    POLLING_INTERVAL_SEC,
+    SENSOR_DESCRIPTIONS,
+    SUB_DEVICE_KEYS,
+)
 from .protocol import (
     CLOUD_OFFLINE_TIME_KEY,
     CLOUD_STATUS_KEYS,
@@ -122,6 +129,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         | {d.key for d in BINARY_SENSOR_DESCRIPTIONS}
         | set(CONTROL_SPECS)
         | {f"{s}_pack_{i}_rb" for s in ("ac1", "ac2") for i in range(1, 6)}
+        | {f"sub_{i}_sn" for i in range(1, MAX_SUB_DEVICES + 1)}
         | {"last_updated", "_plans", "_circuits", "uo"}
         | CLOUD_STATUS_KEYS
     )
@@ -151,6 +159,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         # A DNS/HTTP blip should keep entities available (showing last values)
         # instead of greying out the whole device on a single failed poll.
         properties_cache: dict[str, dict] = {"properties": {}}
+        # Expansion battery values by serial number. They only arrive over
+        # MQTT, so each HTTP poll adds them back to the fresh payload.
+        sub_device_cache: dict[str, dict] = {}
         last_success_time: list = [None]
         offline_seen_time: list = [None]
         http_failure_streak = [0]
@@ -174,6 +185,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             _last_success=last_success_time,
             _offline_seen=offline_seen_time,
             _failures=http_failure_streak,
+            _sub_cache=sub_device_cache,
         ):
             """Fetch data from API endpoint.
 
@@ -298,6 +310,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                                     properties[f"{slot}_acpsp"] = solar
                             break
 
+            properties.update(_sub_device_properties(_sub_cache))
+
             # last_updated reflects the last *successful* HTTP fetch so a stale
             # fallback is timestamped for the UI.
             properties["last_updated"] = _last_success[0] or dt_util.now()
@@ -376,7 +390,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             # Real-time scalar fields (acpsp, ip, it, …) from portable device pushes.
             api.register_push_handler(
                 device_sn,
-                _make_device_push_handler(coordinator),
+                _make_device_push_handler(coordinator, sub_device_cache),
             )
 
     hass.data[DOMAIN][entry.entry_id] = {
@@ -394,18 +408,65 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     return True
 
 
-def _make_device_push_handler(coordinator) -> callable:
-    """Return a push handler that merges scalar DevicePropertyChange fields."""
+def _merge_sub_devices(cache: dict[str, dict], sub_devices: object) -> None:
+    """Store numeric sub-device fields by serial number.
+
+    A new serial gets the next slot (insertion order of the cache), up to
+    MAX_SUB_DEVICES, so a pack keeps its slot when another pack updates.
+    """
+    if not isinstance(sub_devices, list):
+        return
+    for sub in sub_devices:
+        if not isinstance(sub, dict):
+            continue
+        sn = sub.get("deviceSn")
+        if not sn:
+            continue
+        if sn not in cache:
+            if len(cache) >= MAX_SUB_DEVICES:
+                continue
+            cache[sn] = {}
+        for key in SUB_DEVICE_KEYS:
+            val = sub.get(key)
+            if isinstance(val, (int, float)):
+                cache[sn][key] = val
+
+
+def _sub_device_properties(cache: dict[str, dict]) -> dict[str, object]:
+    """Flatten the sub-device cache to sub_{slot}_{key} properties."""
+    properties: dict[str, object] = {}
+    for slot, (sn, values) in enumerate(cache.items(), start=1):
+        properties[f"sub_{slot}_sn"] = sn
+        for key, val in values.items():
+            properties[f"sub_{slot}_{key}"] = val
+    return properties
+
+
+def _make_device_push_handler(coordinator, sub_device_cache: dict[str, dict]) -> callable:
+    """Return a push handler for portable device pushes.
+
+    DevicePropertyChange carries the device's own scalar fields.
+    SubDevicePropertyChange carries expansion battery fields in
+    body["subDevices"], keyed by the expansion's serial number.
+    """
     def _handle(data: dict) -> None:
-        if data.get("messageType") != "DevicePropertyChange":
-            return
         body = data.get("body")
         if not isinstance(body, dict) or coordinator.data is None:
             return
+        message_type = data.get("messageType")
+        if message_type == "DevicePropertyChange":
+            updates = {
+                key: val for key, val in body.items() if isinstance(val, (int, float))
+            }
+        elif message_type == "SubDevicePropertyChange":
+            _merge_sub_devices(sub_device_cache, body.get("subDevices"))
+            updates = _sub_device_properties(sub_device_cache)
+        else:
+            return
         changed = False
         new_data = dict(coordinator.data)
-        for key, val in body.items():
-            if isinstance(val, (int, float)) and new_data.get(key) != val:
+        for key, val in updates.items():
+            if new_data.get(key) != val:
                 new_data[key] = val
                 changed = True
         if changed:

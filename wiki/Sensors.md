@@ -36,7 +36,7 @@ See [Device Availability](Device-Availability) for a full breakdown of which sen
 
 ## Expansion Battery Sensors
 
-Portables with expansion batteries connected directly (for example a HomePower 3600 Plus with an expansion pack) report each expansion over MQTT as a `SubDevicePropertyChange` message. The integration creates these sensors for each expansion, numbered 1 to 5 in the order the expansions are first seen. Each sensor has the expansion's serial number as the `serial_number` attribute.
+Portables with expansion batteries connected directly (for example a HomePower 3600 Plus with an expansion pack) report each expansion over MQTT as a `SubDevicePropertyChange` message. The integration creates these sensors for each expansion, numbered 1 to 5 in the order the expansions are first seen. Each sensor has the expansion's serial number as the `serial_number` attribute, and the time of the expansion's last report as the `last_reported` attribute.
 
 | Sensor | Description | Unit |
 |--------|-------------|------|
@@ -47,7 +47,7 @@ Portables with expansion batteries connected directly (for example a HomePower 3
 | Expansion N Remaining Output Time | Time expansion N can supply power at the current output | hours |
 | Expansion N Error Code | Error code of expansion N (diagnostic) | |
 
-The HTTP API does not report expansions, so these sensors appear after the first MQTT push (sent when the MQTT session connects) and keep their last values between pushes. The portable's own Remaining Battery sensor is the combined level of the portable and its expansions.
+The HTTP API does not report expansions. The device sends expansion data only when it changes (for example in a short burst when the expansion starts or stops charging), so there can be long gaps between reports. The sensors appear after the first report, which can be some time after Home Assistant starts, and keep their last values between reports. An unchanged value is not stale; use `last_reported` to see when the expansion last reported. The portable's own Remaining Battery sensor is the combined level of the portable and its expansions.
 
 ## Transfer Switch Sensors
 

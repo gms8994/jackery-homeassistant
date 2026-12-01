@@ -129,7 +129,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         | {d.key for d in BINARY_SENSOR_DESCRIPTIONS}
         | set(CONTROL_SPECS)
         | {f"{s}_pack_{i}_rb" for s in ("ac1", "ac2") for i in range(1, 6)}
-        | {f"sub_{i}_sn" for i in range(1, MAX_SUB_DEVICES + 1)}
+        | {f"sub_{i}_{k}" for i in range(1, MAX_SUB_DEVICES + 1) for k in ("sn", "last_reported")}
         | {"last_updated", "_plans", "_circuits", "uo"}
         | CLOUD_STATUS_KEYS
     )
@@ -408,11 +408,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     return True
 
 
-def _merge_sub_devices(cache: dict[str, dict], sub_devices: object) -> None:
-    """Store numeric sub-device fields by serial number.
+def _merge_sub_devices(
+    cache: dict[str, dict], sub_devices: object, reported_at: object
+) -> None:
+    """Store numeric sub-device fields and the report time by serial number.
 
     A new serial gets the next slot (insertion order of the cache), up to
     MAX_SUB_DEVICES, so a pack keeps its slot when another pack updates.
+    The device sends sub-device data only when it changes, so the report
+    time shows how old the values are.
     """
     if not isinstance(sub_devices, list):
         return
@@ -430,6 +434,7 @@ def _merge_sub_devices(cache: dict[str, dict], sub_devices: object) -> None:
             val = sub.get(key)
             if isinstance(val, (int, float)):
                 cache[sn][key] = val
+        cache[sn]["last_reported"] = reported_at
 
 
 def _sub_device_properties(cache: dict[str, dict]) -> dict[str, object]:
@@ -459,7 +464,9 @@ def _make_device_push_handler(coordinator, sub_device_cache: dict[str, dict]) ->
                 key: val for key, val in body.items() if isinstance(val, (int, float))
             }
         elif message_type == "SubDevicePropertyChange":
-            _merge_sub_devices(sub_device_cache, body.get("subDevices"))
+            _merge_sub_devices(
+                sub_device_cache, body.get("subDevices"), dt_util.utcnow()
+            )
             updates = _sub_device_properties(sub_device_cache)
         else:
             return

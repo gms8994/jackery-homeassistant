@@ -790,7 +790,14 @@ class CoordinatorUpdateTests(unittest.IsolatedAsyncioTestCase):
         entry = types.SimpleNamespace(entry_id="entry-1")
 
         await sensor.async_setup_entry(hass, entry, added.extend)
-        coordinator.data = {"rb": 31, "sub_1_sn": "pack-a", "sub_1_rb": 59, "sub_1_it": 469}
+        reported = datetime(2026, 12, 1, 21, 16, 4, tzinfo=dt_timezone.utc)
+        coordinator.data = {
+            "rb": 31,
+            "sub_1_sn": "pack-a",
+            "sub_1_rb": 59,
+            "sub_1_it": 469,
+            "sub_1_last_reported": reported,
+        }
         coordinator.async_update_listeners()
 
         by_key = {entity.entity_description.key: entity for entity in added}
@@ -805,8 +812,13 @@ class CoordinatorUpdateTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             by_key["sub_1_it"].extra_state_attributes["serial_number"], "pack-a"
         )
+        self.assertEqual(
+            by_key["sub_1_rb"].extra_state_attributes["last_reported"], reported
+        )
+        self.assertNotIn("sub_1_last_reported", by_key)
         # The parent's own sensors do not get a pack serial
         self.assertNotIn("serial_number", by_key["rb"].extra_state_attributes or {})
+        self.assertNotIn("last_reported", by_key["rb"].extra_state_attributes or {})
 
     async def test_charging_plan_switch_updates_coordinator_snapshot(self) -> None:
         """Charging-plan switch writes should use the raw DP helper."""

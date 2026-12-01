@@ -701,15 +701,24 @@ class SubDevicePushTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(coordinator.data["sub_2_sn"], "pack-b")
         self.assertEqual(coordinator.data["sub_2_rb"], 71)
 
-    async def test_unchanged_sub_device_push_does_not_notify_listeners(self) -> None:
-        """Repeating the same values should not write new states."""
+    async def test_sub_device_push_records_when_each_expansion_last_reported(self) -> None:
+        """Each push records the report time of the packs in it, even with the same values."""
         coordinator, handler = await self._setup()
-        push = self._sub_push({"deviceSn": "pack-a", "rb": 59, "ip": 35})
+        first = datetime(2026, 12, 1, 21, 14, 47, tzinfo=timezone.utc)
+        second = datetime(2026, 12, 1, 21, 16, 4, tzinfo=timezone.utc)
 
-        handler(push)
-        handler(push)
+        integration.dt_util.utcnow = lambda: first
+        handler(self._sub_push(
+            {"deviceSn": "pack-a", "rb": 59, "ip": 35},
+            {"deviceSn": "pack-b", "rb": 70},
+        ))
+        integration.dt_util.utcnow = lambda: second
+        handler(self._sub_push({"deviceSn": "pack-a", "rb": 59, "ip": 35}))
 
-        self.assertEqual(coordinator.listener_updates, 1)
+        self.assertEqual(coordinator.data["sub_1_last_reported"], second)
+        self.assertEqual(coordinator.data["sub_2_last_reported"], first)
+        # The repeated values are a new report, so the sensors are updated
+        self.assertEqual(coordinator.listener_updates, 2)
 
     async def test_sub_device_without_serial_or_beyond_five_is_ignored(self) -> None:
         """Entries without a serial number, or more than five packs, are not exposed."""

@@ -177,4 +177,7 @@ class JackerySensor(CloudOnlineAvailabilityMixin, CoordinatorEntity, SensorEntit
             sn = self.coordinator.data.get(f"sub_{m.group(1)}_sn")
             if sn:
                 attrs["serial_number"] = sn
+            reported = self.coordinator.data.get(f"sub_{m.group(1)}_last_reported")
+            if reported is not None:
+                attrs["last_reported"] = reported
         return attrs or None
